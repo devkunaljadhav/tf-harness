@@ -1,37 +1,29 @@
 import json
 import os
 import sys
-import urllib.request
 import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any
 
-PROJECT_ROOT = Path.cwd()
+PROJECT_ROOT = Path(os.environ.get("PROJECT_ROOT", Path.cwd())).resolve()
+PLAN_JSON = PROJECT_ROOT / os.environ.get("PLAN_JSON", "plan.json")
+CHECKOV_JSON = PROJECT_ROOT / os.environ.get("CHECKOV_JSON", "checkov-report.json")
+OUTPUT_FILE = PROJECT_ROOT / os.environ.get("AI_REVIEW_OUTPUT", "reports/ai-review.md")
 
-PLAN_JSON = PROJECT_ROOT / "plan.json"
-CHECKOV_JSON = PROJECT_ROOT / "checkov-report.json"
-OUTPUT_FILE = PROJECT_ROOT / "reports" / "ai-review.md"
 
-
-def read_json_file(path: Path):
+def read_json_file(path: Path) -> Any:
     if path.is_dir():
-        print(f"ERROR: {path} is a directory, but it must be a JSON file.")
-        print("Fix:")
-        print(f"rm -rf {path}")
-        print("Then regenerate Checkov JSON using:")
-        print("checkov -d terraform/ec2-secure --check CKV_AWS_24,CKV_AWS_8 -o json > checkov-report.json || true")
-        sys.exit(1)
+        raise ValueError(f"{path} is a directory; expected a JSON file")
 
     if not path.exists():
-        print(f"ERROR: Missing file: {path}")
-        sys.exit(1)
+        raise FileNotFoundError(f"Missing required file: {path}")
 
     try:
-        with path.open("r") as file:
+        with path.open("r", encoding="utf-8") as file:
             return json.load(file)
     except json.JSONDecodeError as error:
-        print(f"ERROR: Invalid JSON in {path}")
-        print(error)
-        sys.exit(1)
+        raise ValueError(f"Invalid JSON in {path}: {error}") from error
 
 
 def summarize_plan(plan):
@@ -63,8 +55,13 @@ def summarize_plan(plan):
     return summary
 
 
-def summarize_checkov(checkov):
-    results = checkov.get("results", {})
+def summarize_checkov(checkov: Any) -> dict[str, Any]:
+    if isinstance(checkov, list):
+        results = checkov[0].get("results", {}) if checkov else {}
+    elif isinstance(checkov, dict):
+        results = checkov.get("results", checkov)
+    else:
+        results = {}
     failed_checks = results.get("failed_checks", [])
     passed_checks = results.get("passed_checks", [])
 
@@ -124,15 +121,15 @@ Keep the explanation simple for a beginner DevOps engineer.
 """
 
 
-def call_ollama(prompt):
+def call_ollama(prompt: str) -> str:
     ollama_url = os.environ.get("OLLAMA_URL")
     model = os.environ.get("OLLAMA_MODEL", "llama3.2:1b")
 
     if not ollama_url:
-        print("ERROR: OLLAMA_URL is missing.")
-        print("Example:")
-        print("export OLLAMA_URL=http://172.17.0.1:11434/api/generate")
-        sys.exit(1)
+        raise RuntimeError(
+            "OLLAMA_URL is missing. "
+            "Example: http://172.17.0.1:11434/api/generate"
+        )
 
     payload = {
         "model": model,
@@ -150,44 +147,50 @@ def call_ollama(prompt):
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=300) as response:
+        timeout = int(os.environ.get("OLLAMA_TIMEOUT_SECONDS", "300"))
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
             return result.get("response", "")
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(
+            f"Ollama returned HTTP {error.code}: {error.reason}"
+        ) from error
     except urllib.error.URLError as error:
-        print("ERROR: Could not connect to Ollama.")
-        print(f"Ollama URL used: {ollama_url}")
-        print(error)
-        sys.exit(1)
+        raise RuntimeError(
+            f"Could not connect to Ollama at {ollama_url}: {error.reason}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"Ollama returned invalid JSON: {error}") from error
 
 
 def main():
-    plan = read_json_file(PLAN_JSON)
-    checkov = read_json_file(CHECKOV_JSON)
+    try:
+        plan = read_json_file(PLAN_JSON)
+        checkov = read_json_file(CHECKOV_JSON)
 
-    plan_summary = summarize_plan(plan)
-    checkov_summary = summarize_checkov(checkov)
+        plan_summary = summarize_plan(plan)
+        checkov_summary = summarize_checkov(checkov)
+        prompt = build_prompt(plan_summary, checkov_summary)
+        review = call_ollama(prompt)
 
-    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if not review.strip():
+            raise RuntimeError("Ollama returned an empty review")
 
-    prompt = build_prompt(plan_summary, checkov_summary)
+        OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        OUTPUT_FILE.write_text(review.strip() + "\n", encoding="utf-8")
 
-    review = call_ollama(prompt)
+        print(review)
+        print(f"\nAI review saved to: {OUTPUT_FILE}")
 
-    if not review.strip():
-        print("ERROR: Ollama returned empty response.")
-        sys.exit(1)
-
-    OUTPUT_FILE.write_text(review)
-
-    print(review)
-    print(f"\nAI review saved to: {OUTPUT_FILE}")
-
-    enforce = os.environ.get("ENFORCE_AI_DECISION", "false").lower()
-
-    if enforce == "true" and "REJECT" in review:
-        print("AI decision is REJECT. Failing pipeline.")
-        sys.exit(2)
+        enforce = os.environ.get("ENFORCE_AI_DECISION", "false").lower()
+        if enforce == "true" and "REJECT" in review.upper():
+            print("AI decision is REJECT. Failing pipeline.")
+            return 2
+        return 0
+    except (FileNotFoundError, ValueError, RuntimeError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

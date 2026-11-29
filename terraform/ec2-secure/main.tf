@@ -53,6 +53,8 @@ resource "aws_security_group" "demo_sg" {
   tags = {
     Name        = "${var.project_name}-sg"
     Environment = "dev"
+    ManagedBy   = "Terraform"
+    Project     = var.project_name
   }
 }
 
@@ -76,5 +78,7 @@ resource "aws_instance" "demo" {
   tags = {
     Name        = "${var.project_name}-ec2"
     Environment = "dev"
+    ManagedBy   = "Terraform"
+    Project     = var.project_name
   }
 }
