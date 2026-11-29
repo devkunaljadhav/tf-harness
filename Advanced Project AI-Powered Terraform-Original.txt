@@ -1,0 +1,1263 @@
+Advanced Project: AI-Powered Terraform Deployment using Harness
+AI-Powered Terraform Security Review with Harness CI/CD
+
+Project title
+-------------
+
+AI-Powered Infrastructure Automation using Terraform, Harness, AWS, Security Scanning, and AI Review
+
+Project description for resume
+--------------------------------
+
+Built an advanced Infrastructure as Code automation platform using Terraform and Harness CI/CD.
+
+Implemented a Harness pipeline to validate Terraform code, run security scans, generate Terraform plans, perform AI-based risk analysis of infrastructure changes, require manual approval, and provision AWS infrastructure.
+
+Used Harness Docker Delegate on EC2, GitHub, S3 remote backend, Checkov, OpenAI-based Terraform review, Harness approval gates, and Slack notifications to create a production-style AI-enabled DevOps workflow.
+
+Here i am going with small TF code, instead large
+
+Developer
+   |
+   | git push
+   v
+GitHub Repo: tf-harness
+   |
+   v
+Harness Pipeline
+   |
+   v
+Harness Docker Delegate on EC2
+   |
+   |-- Clone GitHub repo
+   |-- Terraform fmt
+   |-- Terraform init
+   |-- Terraform validate
+   |-- Checkov scan
+   |-- Terraform plan
+   |-- Terraform show -json
+   |-- Ollama AI review
+   |-- Manual approval
+   |-- Terraform apply
+   |-- Slack notification
+   |
+   v
+AWS
+   |
+   v
+EC2 Instance + Security Group + S3 Remote State
+
+
+
+What makes this project advanced?
+---------------------------
+
+This is not a basic Terraform pipeline.
+
+It includes:
+-----------
+
+Terraform          → creates AWS EC2 infrastructure
+Harness            → runs CI/CD pipeline
+Docker Delegate    → Harness worker running on EC2
+Checkov            → scans Terraform code
+Ollama             → free local AI model running on EC2
+S3 Backend         → stores Terraform state
+Slack              → sends deployment notification
+
+
+
+The AI part will read:
+--------------------
+Terraform plan JSON
+Checkov scan result
+Terraform code summary
+
+Then it will generate:
+----------------------
+Risk score
+Security issues
+Cost warning
+Dangerous changes
+Recommendation: APPROVE or REJECT
+
+
+TOOLS used
+-------
+AWS
+Terraform
+Harness
+GitHub
+Docker
+Harness Delegate
+Python
+OpenAI API
+Checkov
+TFLint
+Slack Webhook
+
+The OpenAI Python SDK uses the Responses API as the primary API for direct model requests.
+
+
+Important setup decision
+---------------------------
+Because your Harness Delegate runs inside Docker, there are two places:
+
+EC2 Host
+---------
+  - Ollama runs here
+  - Docker runs here
+  - Harness Delegate container runs here
+
+Harness Delegate Container
+-------------------------
+  - Terraform runs here
+  - Checkov runs here
+  - Python AI script runs here
+  - It calls Ollama on the EC2 host
+
+So we will install:
+--------------------
+Ollama     → on EC2 host
+Terraform  → inside Harness Delegate container
+Checkov    → inside Harness Delegate container
+Python     → inside Harness Delegate container
+jq/git/curl → inside Harness Delegate container
+
+Harness docs also mention that Terraform must be installed on the Delegate when using Terraform provisioning, and Harness supports installing custom third-party tools on delegates.
+
+
+
+
+
+Create project locally
+-------------------
+
+Launch Amazon Linux 2023, t3.xlarge[Mandatory 16GB] 50GB with IAM ROLE
+
+sudo -s
+
+hostnamectl set-hostname tera-harness
+
+sudo -i
+
+Install basic tools on EC2 host
+--------------------------
+dnf update -y
+dnf install -y git jq unzip python3 python3-pip awscli docker
+
+systemctl enable docker
+systemctl start docker
+
+
+docker ps
+aws --version
+git --version
+
+
+Install Ollama
+--------------
+
+curl -fsSL https://ollama.com/install.sh | sh
+
+systemctl enable ollama
+systemctl start ollama
+systemctl status ollama
+
+ollama pull llama3.2:1b
+
+
+curl http://localhost:11434/api/generate \
+  -d '{
+    "model": "llama3.2:1b",
+    "prompt": "Explain Terraform in one line.",
+    "stream": false
+  }'
+
+
+mkdir -p /etc/systemd/system/ollama.service.d
+
+cat > /etc/systemd/system/ollama.service.d/override.conf <<'EOF'
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+EOF
+
+systemctl daemon-reload
+systemctl restart ollama
+
+
+Test 
+----
+
+curl http://localhost:11434/api/generate \
+  -d '{
+    "model": "llama3.2:1b",
+    "prompt": "Ollama is working.",
+    "stream": false
+  }'
+
+
+Login to Harness [XXXXXXX@gmail.com]
+---------------
+
+Create Delegate
+
+Harness Delegate is a service that can run in local network or VPC to connect artifact servers, infrastructure, collaboration, verification and other providers, with the Harness Manager. Harness provides different types of Delegates to give you flexibility in how you manage deployments. You can either deploy a kubernetes based delegate or a docker based delegate
+
+
+
+Account Settings
+→ Account-level resources
+→ Install Delegates
+→ New Delegate
+→ Docker
+
+Name: terraform-ollama-docker-delegate
+
+docker run -d --cpus=1 --memory=2g \
+  -e DELEGATE_NAME=docker-delegate \
+  -e NEXT_GEN="true" \
+  -e DELEGATE_TYPE="DOCKER" \
+  -e ACCOUNT_ID=fZmsU7otS_GRzH9c95Jj1Q \
+  -e DELEGATE_TOKEN=MDZmN2I5NTU2OGRlNzBiM2MzZDRiYWE2ZTNlNDc2ZGM= \
+  -e DELEGATE_TAGS="" \
+  -e MANAGER_HOST_AND_PORT=https://app.harness.io us-docker.pkg.dev/gar-prod-setup/harness-public/harness/delegate:26.11.90414
+
+
+Run this above command on EC2 instance
+
+In harness UI --> Bottom --> Click on verify and see it is connected
+
+Install Terraform, Checkov, Python tools inside Delegate container
+----------------------------------------------------------
+Login to Container
+
+docker ps -a [Get the container id]
+
+docker exec -u 0 -it dad185514e35 bash  [Run as user ID 0 (root user)]
+
+microdnf install -y unzip git jq python3 python3-pip iproute 
+
+
+cd /tmp
+
+TERRAFORM_VERSION="1.10.5"
+curl -LO https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip
+unzip terraform_${TERRAFORM_VERSION}_linux_amd64.zip
+mv terraform /usr/local/bin/terraform
+chmod +x /usr/local/bin/terraform
+
+
+python3 -m pip install --upgrade pip
+python3 -m pip install checkov
+
+
+terraform version
+checkov --version
+python3 --version
+git --version
+jq --version
+curl --version
+
+Test EC2 IAM role access from inside container:
+-------------------------------------------
+
+Run all the command at once in container
+
+	
+
+Output: it should show IAM ROLE- terarole
+
+Dont exit be in container and run below commands
+
+Test Ollama from inside Delegate container
+---------------------------
+docker ps
+
+docker exec -u 0 -it 442031314ef7 bash  [ Login if you are not logged in to container]
+
+HOST_GATEWAY=$(ip route | awk '/default/ {print $3}')
+
+echo $HOST_GATEWAY  [It will give IP address]
+
+Test Ollama:
+-----------
+
+curl http://${HOST_GATEWAY}:11434/api/generate \
+  -d '{
+    "model": "llama3.2:1b",
+    "prompt": "Ollama is reachable from Harness Delegate container.",
+    "stream": false
+  }'
+
+exit
+
+Create clean project folder
+-------------------------
+
+cd /root
+
+mkdir -p terraform-harness-ollama-project
+cd terraform-harness-ollama-project
+
+mkdir -p terraform/ec2-secure
+mkdir -p scripts
+mkdir -p reports
+
+cat > .gitignore <<'EOF'
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.json
+checkov-report.json
+reports/*.md
+EOF
+
+Create S3 Terraform backend
+--------------------------
+
+Go to AWS S3 console, and create a Private bucket and enable verisoning
+
+export AWS_REGION=ap-south-1
+export TF_STATE_BUCKET=kunal-harness-ai-terraform-state-2026
+echo $TF_STATE_BUCKET
+
+
+echo $TF_STATE_BUCKET > /root/terraform-harness-ollama-project/state-bucket.txt
+
+Create Terraform code
+-------------------
+
+Create backend.tf
+
+
+cd /root/terraform-harness-ollama-project/terraform/ec2-secure
+
+cat > backend.tf <<EOF
+terraform {
+  backend "s3" {
+    bucket       = "kunal-harness-ai-terraform-state-2026"
+    key          = "dev/ec2-secure/terraform.tfstate"
+    region       = "ap-south-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+EOF
+
+
+Create provider.tf
+--------------
+
+cat > provider.tf <<'EOF'
+terraform {
+  required_version = ">= 1.5.0"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "= 5.31.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = var.aws_region
+}
+EOF
+
+Create variables.tf
+-----------------
+
+This version is already fixed and should pass the two selected Checkov checks.
+
+MY_IP=$(curl -s https://checkip.amazonaws.com | tr -d '\n')
+
+cat > variables.tf <<EOF
+variable "aws_region" {
+  description = "AWS region"
+  type        = string
+  default     = "ap-south-1"
+}
+
+variable "project_name" {
+  description = "Project name"
+  type        = string
+  default     = "harness-ollama-terraform"
+}
+
+variable "ssh_cidr" {
+  description = "CIDR allowed for SSH"
+  type        = string
+  default     = "${MY_IP}/32"
+}
+EOF
+
+
+cat variables.tf --> see myip there
+
+Create main.tf
+------------
+
+cat > main.tf <<'EOF'
+data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnets" "default" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.default.id]
+  }
+}
+
+data "aws_ami" "amazon_linux_2023" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023*-x86_64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
+  }
+}
+
+resource "aws_security_group" "demo_sg" {
+  name        = "${var.project_name}-sg"
+  description = "Security group for Harness Ollama Terraform demo"
+  vpc_id      = data.aws_vpc.default.id
+
+  ingress {
+    description = "SSH allowed only from my public IP"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = [var.ssh_cidr]
+  }
+
+  egress {
+    description = "Allow HTTPS outbound only"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = {
+    Name        = "${var.project_name}-sg"
+    Environment = "dev"
+  }
+}
+
+resource "aws_instance" "demo" {
+  ami                    = data.aws_ami.amazon_linux_2023.id
+  instance_type          = "t3.micro"
+  subnet_id              = data.aws_subnets.default.ids[0]
+  vpc_security_group_ids = [aws_security_group.demo_sg.id]
+
+  monitoring = true
+
+  metadata_options {
+    http_tokens = "required"
+  }
+
+  root_block_device {
+    volume_size = 8
+    encrypted   = true
+  }
+
+  tags = {
+    Name        = "${var.project_name}-ec2"
+    Environment = "dev"
+  }
+}
+EOF
+
+Create outputs.tf
+-------------
+
+cat > outputs.tf <<'EOF'
+output "instance_id" {
+  value = aws_instance.demo.id
+}
+
+output "private_ip" {
+  value = aws_instance.demo.private_ip
+}
+
+output "security_group_id" {
+  value = aws_security_group.demo_sg.id
+}
+EOF
+
+
+Create Ollama AI review script
+------------------------------
+
+cd /root/terraform-harness-ollama-project
+
+cat > scripts/ai_terraform_review_ollama.py <<'EOF'
+import json
+import os
+import sys
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+PROJECT_ROOT = Path.cwd()
+
+PLAN_JSON = PROJECT_ROOT / "plan.json"
+CHECKOV_JSON = PROJECT_ROOT / "checkov-report.json"
+OUTPUT_FILE = PROJECT_ROOT / "reports" / "ai-review.md"
+
+
+def read_json_file(path: Path):
+    if path.is_dir():
+        print(f"ERROR: {path} is a directory, but it must be a JSON file.")
+        print("Fix:")
+        print(f"rm -rf {path}")
+        print("Then regenerate Checkov JSON using:")
+        print("checkov -d terraform/ec2-secure --check CKV_AWS_24,CKV_AWS_8 -o json > checkov-report.json || true")
+        sys.exit(1)
+
+    if not path.exists():
+        print(f"ERROR: Missing file: {path}")
+        sys.exit(1)
+
+    try:
+        with path.open("r") as file:
+            return json.load(file)
+    except json.JSONDecodeError as error:
+        print(f"ERROR: Invalid JSON in {path}")
+        print(error)
+        sys.exit(1)
+
+
+def summarize_plan(plan):
+    changes = plan.get("resource_changes", [])
+
+    summary = {
+        "create": [],
+        "update": [],
+        "delete": [],
+        "replace": [],
+        "no_op": []
+    }
+
+    for item in changes:
+        address = item.get("address", "unknown")
+        actions = item.get("change", {}).get("actions", [])
+
+        if actions == ["create"]:
+            summary["create"].append(address)
+        elif actions == ["update"]:
+            summary["update"].append(address)
+        elif actions == ["delete"]:
+            summary["delete"].append(address)
+        elif "delete" in actions and "create" in actions:
+            summary["replace"].append(address)
+        else:
+            summary["no_op"].append(address)
+
+    return summary
+
+
+def summarize_checkov(checkov):
+    results = checkov.get("results", {})
+    failed_checks = results.get("failed_checks", [])
+    passed_checks = results.get("passed_checks", [])
+
+    failed_summary = []
+
+    for item in failed_checks:
+        failed_summary.append({
+            "check_id": item.get("check_id"),
+            "check_name": item.get("check_name"),
+            "resource": item.get("resource"),
+            "file_path": item.get("file_path")
+        })
+
+    return {
+        "passed_count": len(passed_checks),
+        "failed_count": len(failed_checks),
+        "failed_checks": failed_summary
+    }
+
+
+def build_prompt(plan_summary, checkov_summary):
+    return f"""
+You are a senior DevSecOps engineer reviewing a Terraform deployment.
+
+Review the Terraform plan summary and Checkov security scan.
+
+Terraform plan summary:
+{json.dumps(plan_summary, indent=2)}
+
+Checkov summary:
+{json.dumps(checkov_summary, indent=2)}
+
+Give the result in this exact markdown format:
+
+# AI Terraform Review
+
+## Summary
+
+## Terraform Change Analysis
+
+## Checkov Findings
+
+## Risk Score
+
+Use a score from 1 to 10.
+
+## Final Decision
+
+Use only one of these:
+APPROVE
+APPROVE_WITH_CAUTION
+REJECT
+
+## Recommended Fixes
+
+Keep the explanation simple for a beginner DevOps engineer.
+"""
+
+
+def call_ollama(prompt):
+    ollama_url = os.environ.get("OLLAMA_URL")
+    model = os.environ.get("OLLAMA_MODEL", "llama3.2:1b")
+
+    if not ollama_url:
+        print("ERROR: OLLAMA_URL is missing.")
+        print("Example:")
+        print("export OLLAMA_URL=http://172.17.0.1:11434/api/generate")
+        sys.exit(1)
+
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False
+    }
+
+    data = json.dumps(payload).encode("utf-8")
+
+    request = urllib.request.Request(
+        ollama_url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=300) as response:
+            result = json.loads(response.read().decode("utf-8"))
+            return result.get("response", "")
+    except urllib.error.URLError as error:
+        print("ERROR: Could not connect to Ollama.")
+        print(f"Ollama URL used: {ollama_url}")
+        print(error)
+        sys.exit(1)
+
+
+def main():
+    plan = read_json_file(PLAN_JSON)
+    checkov = read_json_file(CHECKOV_JSON)
+
+    plan_summary = summarize_plan(plan)
+    checkov_summary = summarize_checkov(checkov)
+
+    OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+    prompt = build_prompt(plan_summary, checkov_summary)
+
+    review = call_ollama(prompt)
+
+    if not review.strip():
+        print("ERROR: Ollama returned empty response.")
+        sys.exit(1)
+
+    OUTPUT_FILE.write_text(review)
+
+    print(review)
+    print(f"\nAI review saved to: {OUTPUT_FILE}")
+
+    enforce = os.environ.get("ENFORCE_AI_DECISION", "false").lower()
+
+    if enforce == "true" and "REJECT" in review:
+        print("AI decision is REJECT. Failing pipeline.")
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
+EOF
+
+Test project manually before Harness
+------------------------------
+
+Install Terraform on EC2 host if not installed:
+
+cd /tmp
+TERRAFORM_VERSION="1.10.5"
+curl -LO https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip
+unzip -o terraform_${TERRAFORM_VERSION}_linux_amd64.zip
+mv terraform /usr/local/bin/terraform
+chmod +x /usr/local/bin/terraform
+
+Install Checkov on EC2 host:
+-------------------
+
+python3 -m pip install --user checkov
+export PATH="$HOME/.local/bin:$PATH"
+
+
+cd /root/terraform-harness-ollama-project/terraform/ec2-secure
+
+terraform fmt -recursive
+terraform init -input=false    [Terraform will never prompt for input.]
+terraform validate 
+
+
+Generate Checkov report correctly
+-----------------------
+
+cd /root/terraform-harness-ollama-project
+
+rm -rf checkov-report.json
+
+checkov \
+  -d terraform/ec2-secure \
+  --check CKV_AWS_24,CKV_AWS_8 \
+  -o json \
+  > checkov-report.json || true
+
+
+Validate JSON:
+-------------
+
+python3 -m json.tool checkov-report.json > /dev/null && echo "Checkov JSON valid"
+
+jq '.summary' checkov-report.json
+
+
+Checkov is a static analysis tool for Infrastructure as Code and supports JSON output formats.
+
+
+Generate Terraform plan JSON
+-----------------------
+
+cd /root/terraform-harness-ollama-project/terraform/ec2-secure
+
+terraform plan -out=tfplan -input=false
+
+terraform show -json tfplan > /root/terraform-harness-ollama-project/plan.json
+
+Validate:
+----------
+
+cd /root/terraform-harness-ollama-project
+
+python3 -m json.tool plan.json > /dev/null && echo "Terraform plan JSON is valid"
+
+
+Run Ollama AI review manually
+---------------------
+From EC2 host:
+
+cd /root/terraform-harness-ollama-project
+
+export OLLAMA_MODEL="llama3.2:1b"
+export OLLAMA_URL="http://localhost:11434/api/generate"
+export ENFORCE_AI_DECISION="false"
+
+python3 scripts/ai_terraform_review_ollama.py
+
+Push project to GitHub
+------------------
+
+cd /root/terraform-harness-ollama-project
+
+git init
+git add .
+
+
+git config --global user.email "kunal@gmail.com"
+git config --global user.name "kunal"
+
+git commit -m "Add Terraform Harness Ollama AI project"
+
+git branch -M main  [Rename the branch to main]
+
+git remote add origin https://github.com/devkunaljadhav/tf-harness.git
+
+git push -u origin main
+
+GitHub token= 
+
+As we have ROLE attached to no need to add access key and secret key do below secrets but add slack webhook
+----------------------------
+Harness secrets
+----------------
+Where to do : Run in Harness UI.
+
+Go to:
+-----
+Project --> 
+Project Settings
+→ Secrets
+→ New Secret 
+→ Text
+
+SLACK_WEBHOOK_URL : https://hooks.slack.com/services/T0B675A604U/
+
+If your Delegate container can use the EC2 IAM role successfully, AWS secrets are optional. For beginner setup, Harness secrets are easier.
+
+Harness pipeline
+----------------
+
+Harness Shell Script steps can run scripts as part of a CD stage
+
+Create pipeline
+
+In Harness:
+----------
+Pipelines --> → Create Pipeline
+
+Pipeline Name: terraform-ollama-ai-review
+
+How do you want to set up your pipeline? Inline
+
+Start
+
+Add stage:
+-----------
+Stage Type: Custom Stage
+Stage Name: terraform-security-ai-review
+
+Select your Docker Delegate using Delegate selector if Harness asks.
+
+
++ Add step
+
+Step Type: Shell Script
+Name: Validate Checkov Plan AI Review
+
+
+Validate Checkov Plan AI Review
+-------------------------
+
+*************
+Note: In the below code, Change the GitHub repo path
+------------------------------------------------------
+
+
+set -e
+
+echo "Starting Terraform + Checkov + Ollama AI review using EC2 IAM Role..."
+
+export PATH="$HOME/.local/bin:$PATH"
+
+echo "Checking required CLI tools..."
+
+if ! command -v terraform >/dev/null 2>&1; then
+  echo "ERROR: terraform command not found in Delegate container."
+  exit 1
+fi
+
+if ! command -v checkov >/dev/null 2>&1; then
+  echo "Checkov not found. Installing checkov using pip..."
+  python3 -m pip install --user checkov
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: jq command not found in Delegate container."
+  exit 1
+fi
+
+if ! command -v git >/dev/null 2>&1; then
+  echo "ERROR: git command not found in Delegate container."
+  exit 1
+fi
+
+if ! command -v curl >/dev/null 2>&1; then
+  echo "ERROR: curl command not found in Delegate container."
+  exit 1
+fi
+
+echo "Tool versions:"
+terraform version
+checkov --version
+python3 --version
+jq --version
+git --version
+curl --version
+
+echo "Using EC2 IAM role credentials..."
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+unset AWS_PROFILE
+unset AWS_EC2_METADATA_DISABLED
+
+export AWS_DEFAULT_REGION='ap-south-1'
+export AWS_REGION='ap-south-1'
+export TF_INPUT=false
+
+echo "Testing IAM role access from Delegate container..."
+
+TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" || true)
+
+ROLE_NAME=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/iam/security-credentials/ || true)
+
+echo "IAM Role detected: $ROLE_NAME"
+
+if [ -z "$ROLE_NAME" ]; then
+  echo "ERROR: Delegate container cannot access EC2 IAM role metadata."
+  echo "Fix: set EC2 metadata hop limit to 2."
+  exit 1
+fi
+
+REPO_URL="https://github.com/devkunaljadhav/tf-harness.git"
+WORKDIR="/tmp/terraform-harness-ollama-project"
+
+rm -rf "$WORKDIR"
+
+echo "Cloning repository..."
+git clone "$REPO_URL" "$WORKDIR"
+
+cd "$WORKDIR"
+
+echo "Detecting EC2 host gateway from Delegate container..."
+HOST_GATEWAY=$(ip route | awk '/default/ {print $3}' || true)
+
+if [ -z "$HOST_GATEWAY" ]; then
+  HOST_GATEWAY="172.17.0.1"
+fi
+
+export OLLAMA_MODEL="llama3.2:1b"
+export OLLAMA_URL="http://${HOST_GATEWAY}:11434/api/generate"
+export ENFORCE_AI_DECISION="false"
+
+echo "Using Ollama URL: $OLLAMA_URL"
+
+echo "Testing Ollama connectivity..."
+curl -s "$OLLAMA_URL" \
+  -d '{
+    "model": "llama3.2:1b",
+    "prompt": "Reply only: Ollama OK",
+    "stream": false
+  }' | jq -r '.response'
+
+echo "Running Terraform fmt/init/validate..."
+cd terraform/ec2-secure
+
+terraform fmt -check -recursive
+
+echo "Cleaning old Terraform provider cache..."
+rm -rf .terraform
+rm -f .terraform.lock.hcl
+rm -f tfplan
+
+echo "Initializing Terraform with IAM role..."
+terraform init -input=false
+
+echo "Selected AWS provider version:"
+grep -A8 'registry.terraform.io/hashicorp/aws' .terraform.lock.hcl || true
+
+echo "Validating Terraform..."
+terraform validate
+
+cd "$WORKDIR"
+
+echo "Running Checkov scan..."
+rm -rf checkov-report.json
+
+checkov \
+  -d terraform/ec2-secure \
+  --check CKV_AWS_24,CKV_AWS_8 \
+  -o json \
+  > checkov-report.json || true
+
+python3 -m json.tool checkov-report.json > /dev/null
+
+FAILED=$(jq '.summary.failed' checkov-report.json)
+
+echo "Checkov failed count: $FAILED"
+
+if [ "$FAILED" -gt 0 ]; then
+  echo "Checkov failed. Fix Terraform security issues before apply."
+  cat checkov-report.json
+  exit 1
+fi
+
+echo "Creating Terraform plan JSON..."
+cd terraform/ec2-secure
+
+terraform plan -out=tfplan -input=false
+
+terraform show -json tfplan > "$WORKDIR/plan.json"
+
+cd "$WORKDIR"
+
+python3 -m json.tool plan.json > /dev/null
+
+echo "Running Ollama AI Terraform review..."
+python3 scripts/ai_terraform_review_ollama.py
+
+echo "AI review completed."
+cat reports/ai-review.md
+
+
+Manual Approval for Apply
+-----------------------
+
++ Add step
+
+Step Type: Harness Approval
+Name: Approve Terraform Apply
+
+Select groups --> All account users --> apply -> apply changes
+
+
+Terraform Apply
+--------------
+
++ Add step
+Step Type: Shell Script
+Name: Terraform Apply
+
+Note: Change the GitHub repo path
+-----------------------------------
+
+set -e
+
+echo "Starting Terraform apply using EC2 IAM Role..."
+
+export PATH="$HOME/.local/bin:$PATH"
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+unset AWS_PROFILE
+unset AWS_EC2_METADATA_DISABLED
+
+export AWS_DEFAULT_REGION='ap-south-1'
+export AWS_REGION='ap-south-1'
+export TF_INPUT=false
+
+REPO_URL="https://github.com/devkunaljadhav/tf-harness.git"
+WORKDIR="/tmp/terraform-harness-ollama-project-apply"
+
+rm -rf "$WORKDIR"
+
+git clone "$REPO_URL" "$WORKDIR"
+
+cd "$WORKDIR/terraform/ec2-secure"
+
+echo "Cleaning old Terraform provider cache..."
+rm -rf .terraform
+rm -f tfplan
+
+echo "Initializing Terraform with provider lock update..."
+terraform init -upgrade -input=false
+
+echo "Selected AWS provider version:"
+grep -A8 'registry.terraform.io/hashicorp/aws' .terraform.lock.hcl || true
+
+echo "Creating Terraform apply plan..."
+terraform plan -out=tfplan -input=false
+
+echo "Applying Terraform..."
+terraform apply -auto-approve tfplan
+
+terraform output
+
+
+
+Slack Notification
+-------------------
+
+Step Type: Shell Script
+Name: Slack Apply Notification
+
+Note: Change the GitHub repo path
+------------------------------------
+
+set -e
+
+echo "Starting Slack notification step using EC2 IAM Role..."
+
+export PATH="$HOME/.local/bin:$PATH"
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+unset AWS_PROFILE
+unset AWS_EC2_METADATA_DISABLED
+
+export AWS_DEFAULT_REGION='ap-south-1'
+export AWS_REGION='ap-south-1'
+export TF_INPUT=false
+
+export SLACK_WEBHOOK_URL='<+secrets.getValue("SLACK_WEBHOOK_URL")>'
+
+REPO_URL="https://github.com/devkunaljadhav/tf-harness.git"
+WORKDIR="/tmp/terraform-harness-ollama-project-slack"
+
+rm -rf "$WORKDIR"
+
+echo "Cloning repository..."
+git clone "$REPO_URL" "$WORKDIR"
+
+cd "$WORKDIR/terraform/ec2-secure"
+
+echo "Cleaning Terraform local cache..."
+rm -rf .terraform
+rm -f tfplan
+
+echo "Initializing Terraform backend..."
+terraform init -upgrade -input=false
+
+echo "Reading Terraform outputs from remote state..."
+
+INSTANCE_ID=$(terraform output -raw instance_id 2>/dev/null || echo "unknown")
+PRIVATE_IP=$(terraform output -raw private_ip 2>/dev/null || echo "unknown")
+SECURITY_GROUP_ID=$(terraform output -raw security_group_id 2>/dev/null || echo "unknown")
+
+echo "Instance ID: $INSTANCE_ID"
+echo "Private IP: $PRIVATE_IP"
+echo "Security Group ID: $SECURITY_GROUP_ID"
+
+echo "Sending Slack notification..."
+
+curl -X POST -H 'Content-type: application/json' \
+  --data "{
+    \"text\": \"Terraform deployment completed successfully using Harness + Checkov + local Ollama AI.\nEC2 Instance ID: ${INSTANCE_ID}\nPrivate IP: ${PRIVATE_IP}\nSecurity Group ID: ${SECURITY_GROUP_ID}\"
+  }" \
+  "$SLACK_WEBHOOK_URL"
+
+echo "Slack notification sent."
+
+
+Approval Destroy 
+---------------
+
+Step Type: Harness Approval
+Name: Approve Terraform Destroy
+
+user groups--> all account users
+
+
+Destroy
+-------
+
+Step Type: Shell Script
+Name: Terraform Destroy
+
+Note: Change the GitHub repo path
+-----------------------------------
+
+set -e
+
+echo "Starting Terraform destroy using EC2 IAM Role..."
+
+export PATH="$HOME/.local/bin:$PATH"
+
+unset AWS_ACCESS_KEY_ID
+unset AWS_SECRET_ACCESS_KEY
+unset AWS_SESSION_TOKEN
+unset AWS_PROFILE
+unset AWS_EC2_METADATA_DISABLED
+
+export AWS_DEFAULT_REGION='ap-south-1'
+export AWS_REGION='ap-south-1'
+export TF_INPUT=false
+
+REPO_URL="https://github.com/devkunaljadhav/tf-harness.git"
+WORKDIR="/tmp/terraform-harness-ollama-project-destroy"
+
+rm -rf "$WORKDIR"
+
+echo "Cloning repository..."
+git clone "$REPO_URL" "$WORKDIR"
+
+cd "$WORKDIR/terraform/ec2-secure"
+
+echo "Showing backend configuration..."
+cat backend.tf
+
+echo "Cleaning Terraform local cache..."
+rm -rf .terraform
+rm -f tfplan
+rm -f destroy.tfplan
+
+echo "Initializing Terraform backend..."
+terraform init -reconfigure -input=false
+
+echo "Checking Terraform state..."
+STATE_LIST=$(terraform state list || true)
+
+if [ -z "$STATE_LIST" ]; then
+  echo "ERROR: No Terraform state resources found."
+  echo "This means destroy is using the wrong S3 backend bucket/key, or apply never created resources."
+  echo "Check backend.tf and confirm the S3 state file exists."
+  exit 1
+fi
+
+echo "Resources found in Terraform state:"
+echo "$STATE_LIST"
+
+echo "Creating Terraform destroy plan..."
+terraform plan -destroy -out=destroy.tfplan -input=false
+
+echo "Applying Terraform destroy..."
+terraform apply -auto-approve destroy.tfplan
+
+echo "Terraform destroy completed."
+
+echo "State after destroy:"
+terraform state list || true
+
+
+
+
+Resume description
+------------------
+
+Built an AI-powered Infrastructure as Code automation pipeline using Terraform, Harness CI/CD, Checkov, Ollama, and AWS.
+
+Configured Harness Docker Delegate on EC2 to run Terraform workflows without Kubernetes.
+
+Used EC2 IAM role-based authentication instead of long-lived AWS access keys.
+
+Implemented Terraform validation, Checkov security scanning, Terraform plan generation, plan JSON conversion, and local Ollama-based AI risk review.
+
+Used a free local Llama 3.2 model through Ollama instead of paid OpenAI APIs.
+
+Added Harness manual approval before Terraform apply and before Terraform destroy.
+
+Configured S3 remote backend with encryption and state locking for consistent apply/destroy workflows.
+
+Integrated Slack notifications for successful deployment and cleanup.
+
+
+
+
+I built an end-to-end Terraform automation pipeline using Harness and a free local AI model. The Harness Docker Delegate runs on an EC2 instance. Terraform uses the EC2 IAM role for AWS authentication, so no AWS access keys are stored in Harness. The pipeline clones the GitHub repo, validates Terraform, runs Checkov security checks, generates a Terraform plan, converts it to JSON, and sends the plan plus Checkov report to Ollama running locally on the EC2 host. Ollama generates an AI risk review. After manual approval, Harness runs Terraform apply. I also created a separate destroy pipeline with manual approval to safely clean up resources. S3 remote state is used so apply and destroy use the same Terraform state.
+
+	
